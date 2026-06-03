@@ -1,0 +1,67 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<style>
+*{margin:0;padding:0;font-family:"微软雅黑",sans-serif;color:#fff}
+body{background:transparent;padding:10px}
+.connect-status{padding:7px 12px;border-radius:6px;font-weight:bold;margin-bottom:10px;}
+.wait{background:#f7941d}.success{background:#27ae60}.fail{background:#e74c3c}
+.dan-item{background:rgba(0,0,0,0.55);border-left:4px solid #ff4757;padding:8px;margin:6px 0;border-radius:4px;}
+.uname{color:#66d9ff;font-size:15px}.tag{font-size:11px;padding:2px 5px;border-radius:3px;margin:0 4px}
+.fan-tag{background:#ffa502;color:#000}.gd-tag{background:#9b59b6}.msg-text{margin:4px 0;font-size:14px}.time-text{font-size:11px;color:#aaa}
+</style>
+</head>
+<body>
+<div id="statusBar" class="connect-status wait">⏳正在连接弹幕服务器...</div>
+<div id="danWrap"></div>
+<script>
+const ROOM_ID = 1805599362;
+const FILTER_REG = /^投图\s*[，,]\s*.+-.+-.+$/;
+const WS_LIST = ["wss://broadcastlv.chat.bilibili.com:443/sub","wss://tx-broadcastlv.chat.bilibili.com:443/sub","wss://hk-broadcastlv.chat.bilibili.com:443/sub"];
+let wsIndex = 0,ws=null,heartTimer=null,retryCount=0;
+const MAX_SHOW=22,repeatSet=new Set();
+const danBox=document.getElementById("danWrap"),statusDom=document.getElementById("statusBar");
+const HEART_SPAN=22000;
+const getDelay=()=>Math.min(Math.pow(2,retryCount)*800,25000);
+function setStatus(text,cls){statusDom.className=`connect-status ${cls}`;statusDom.innerText=text;}
+function parsePacket(buf){
+    const view=new DataView(buf),pkgLen=view.getUint32(0),headLen=view.getUint16(4),op=view.getUint32(8);
+    if(op===3)return null;
+    if(op===8){setStatus("✅连接成功，正常接收弹幕","success");retryCount=0;return null;}
+    if(op===5){let pos=headLen;while(pos<pkgLen){const subLen=view.getUint32(pos);let raw=buf.slice(pos+headLen,pos+subLen);try{let str=new TextDecoder().decode(raw);return JSON.parse(str);}catch(e){pos+=subLen;continue;}}}
+}
+function sendHeart(){if(!ws||ws.readyState!==1)return;const hb=new ArrayBuffer(16);const v=new DataView(hb);v.setUint32(0,16);v.setUint16(4,16);v.setUint16(6,1);v.setUint32(8,2);v.setUint32(12,1);ws.send(hb);}
+function renderDan(info){
+    if(!info?.msg)return;
+    const msg=info.msg.trim();
+    if(!FILTER_REG.test(msg)||repeatSet.has(msg))return;
+    repeatSet.add(msg);
+    let tagHtml="";
+    if(info.medal_name)tagHtml+=`<span class="tag fan-tag">${info.medal_name}</span>`;
+    if(info.guard_level>0)tagHtml+=`<span class="tag gd-tag">大航海</span>`;
+    const div=document.createElement("div");
+    div.className="dan-item";
+    div.innerHTML=`<div class="uname">${info.uname}${tagHtml}</div><div class="msg-text">${msg}</div><div class="time-text">${new Date().toLocaleTimeString()}</div>`;
+    danBox.prepend(div);
+    if(danBox.children.length>MAX_SHOW)danBox.removeChild(danBox.lastChild);
+}
+function createConnect(){
+    if(ws){ws.close();ws=null;}clearInterval(heartTimer);wsIndex=(wsIndex+1)%WS_LIST.length;
+    const wsUrl=WS_LIST[wsIndex];setStatus(`🔌切换线路${wsIndex+1} 正在连接...`,"wait");
+    ws=new WebSocket(wsUrl);ws.binaryType="arraybuffer";
+    ws.onopen=()=>{
+        const authBody=JSON.stringify({roomid:ROOM_ID,uid:Math.floor(Math.random()*9999999)+1000000,platform:"web"});
+        const authBuf=new ArrayBuffer(16+authBody.length);const v=new DataView(authBuf);
+        v.setUint32(0,authBuf.byteLength);v.setUint16(4,16);v.setUint16(6,1);v.setUint32(8,7);v.setUint32(12,1);
+        new Uint8Array(authBuf,16).set(new TextEncoder().encode(authBody));
+        ws.send(authBuf);clearInterval(heartTimer);heartTimer=setInterval(sendHeart,HEART_SPAN);
+    };
+    ws.onmessage=e=>{let res=parsePacket(e.data);if(res?.cmd==="DANMU_MSG")renderDan(res.info[0]);};
+    ws.onclose=(e)=>{clearInterval(heartTimer);setStatus("❌线路断开，自动切线路","fail");retryCount++;setTimeout(createConnect,getDelay());};
+    ws.onerror=()=>{setStatus("⚠️节点异常重连","fail");ws.close();};
+}
+createConnect();
+</script>
+</body>
+</html>
